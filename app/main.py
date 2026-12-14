@@ -1,8 +1,5 @@
-from fastapi import FastAPI, Depends
-from sqlalchemy.orm import Session
-from sqlalchemy import text
-
-from db.session import get_db
+from fastapi import FastAPI
+from api.v1.endpoints.endpoint import router as endpoints_router
 
 app = FastAPI()
 
@@ -10,11 +7,8 @@ app = FastAPI()
 def health():
     return {"status": "ok", "v": "2"}
 
-@app.get("/health/db")
-def check_db(db: Session = Depends(get_db)):
-    result = db.execute(text("SELECT 1"))
-
-    return {
-        "database": "connected",
-        "result": result.scalar()
-    }
+app.include_router(
+    endpoints_router,
+    prefix="/api/v1/endpoints",
+    tags=["Endpoints"]
+)
