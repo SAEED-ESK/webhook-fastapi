@@ -1,5 +1,5 @@
 from sqlalchemy import DateTime, String, Boolean, func
-from sqlalchemy.orm import mapped_column, Mapped
+from sqlalchemy.orm import mapped_column, Mapped, relationship
 from sqlalchemy.dialects.postgresql import JSONB
 
 from datetime import datetime
@@ -22,4 +22,8 @@ class EndpointModel(Base):
         DateTime(timezone=True),
         server_default=func.now(),
         nullable=False,
+    )
+    deliveries = relationship(
+    "DeliveryModel",
+    back_populates="endpoint",
     )

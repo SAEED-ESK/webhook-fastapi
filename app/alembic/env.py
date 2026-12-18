@@ -9,7 +9,7 @@ from db.session import Base
 
 from core.config import settings
 
-from models.endpoint import EndpointModel # noqa: F401
+from models import EventModel, DeliveryModel, EndpointModel  # noqa: F401
 
 # this is the Alembic Config object, which provides
 # access to the values within the .ini file in use.
