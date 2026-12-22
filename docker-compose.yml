@@ -27,3 +27,15 @@ services:
     depends_on:
       db:
         condition: service_healthy
+
+  worker:
+    build: .
+    container_name: webhook_worker
+    command: python worker.py
+    volumes:
+      - ./app:/app
+    env_file: .env
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
