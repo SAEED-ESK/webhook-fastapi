@@ -1,5 +1,8 @@
 import time
 import httpx
+import random
+
+from datetime import datetime, timezone, timedelta
 
 from sqlalchemy import select, func
 from sqlalchemy.orm import Session
@@ -7,6 +10,9 @@ from sqlalchemy.orm import Session
 from db.session import SessionLocal
 from models import DeliveryModel, EventModel, EndpointModel
 from models.delivery import DeliveryStatus
+
+RETRY_DELAYS_SECONDS = [30, 120, 600, 3600]
+MAX_ATTEMPTS = 5
 
 
 def claim_deliveries(db: Session):
@@ -61,6 +67,35 @@ def send_webhook(db: Session, delivery: DeliveryModel):
 
     return response.status_code
 
+def calculate_delay(attempt_count: int) -> int:
+    base_delay = RETRY_DELAYS_SECONDS[attempt_count - 1]
+
+    jitter = random.uniform(0.8, 1.2)
+
+    return int(base_delay * jitter)
+
+def is_retryable(
+    response_status: int | None,
+    error: str | None,
+) -> bool:
+
+    # خطای شبکه یا Timeout
+    if error is not None:
+        return True
+
+    if response_status is None:
+        return False
+
+    # پاسخ‌های 408 و 429
+    if response_status in (408, 429):
+        return True
+
+    # تمام پاسخ‌های 5xx
+    if 500 <= response_status < 600:
+        return True
+
+    return False
+
 def record_result(
     db: Session,
     delivery: DeliveryModel,
@@ -68,23 +103,39 @@ def record_result(
     error: str | None = None,
 ):
     delivery.attempt_count += 1
-    delivery.last_attempt_at = func.now()
+
+    delivery.last_attempt_at = datetime.now(timezone.utc)
     delivery.processing_started_at = None
 
-    if error is not None:
-        delivery.status = DeliveryStatus.FAILED
-        delivery.last_response_status = None
-        delivery.last_error = error
+    # پاسخ موفق
+    if error is None and response_status is not None and 200 <= response_status < 300:
 
-    elif 200 <= response_status < 300:
         delivery.status = DeliveryStatus.SUCCESS
         delivery.last_response_status = response_status
         delivery.last_error = None
 
+    # شکست
     else:
-        delivery.status = DeliveryStatus.FAILED
+        retryable = is_retryable(response_status, error)
+
         delivery.last_response_status = response_status
-        delivery.last_error = None
+        delivery.last_error = error
+
+        # شکست قابل Retry و هنوز کمتر از ۵ تلاش
+        if retryable and delivery.attempt_count < MAX_ATTEMPTS:
+
+            delivery.status = DeliveryStatus.PENDING
+
+            delay = calculate_delay(delivery.attempt_count)
+
+            delivery.next_retry_at = (
+                datetime.now(timezone.utc)
+                + timedelta(seconds=delay)
+            )
+
+        # شکست نهایی
+        else:
+            delivery.status = DeliveryStatus.FAILED
 
     db.commit()
 
@@ -100,12 +151,26 @@ def main():
             for delivery in deliveries:
                 try:
                     status_code = send_webhook(db, delivery)
-                    record_result(db, delivery, response_status=status_code)
 
                 except Exception as e:
                     db.rollback()
-                    record_result(db, delivery, error=str(e))
+                    record_result(
+                        db,
+                        delivery,
+                        error=f"{type(e).__name__}: {e}",
+                    )
 
+                    print(
+                        f"Delivery {delivery.id}: Network Error - {e}",
+                        flush=True,
+                    )
+
+                else:
+                    record_result(
+                        db,
+                        delivery,
+                        response_status=status_code,
+                    )
         except Exception as e:
             db.rollback()
             print(f"Worker error: {e}", flush=True)
