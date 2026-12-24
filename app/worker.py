@@ -1,6 +1,7 @@
 import time
 import httpx
 import random
+import json
 
 from datetime import datetime, timezone, timedelta
 
@@ -10,6 +11,7 @@ from sqlalchemy.orm import Session
 from db.session import SessionLocal
 from models import DeliveryModel, EventModel, EndpointModel
 from models.delivery import DeliveryStatus
+from core.security import sign_payload
 
 RETRY_DELAYS_SECONDS = [30, 120, 600, 3600]
 MAX_ATTEMPTS = 5
@@ -48,20 +50,38 @@ def send_webhook(db: Session, delivery: DeliveryModel):
         "payload": event.payload,
     }
 
+    # ساخت دقیق بدنه درخواست
+    body = json.dumps(
+        payload,
+        separators=(",", ":"),
+    ).encode("utf-8")
+
+    # زمان جدید در هر تلاش
+    timestamp = int(time.time())
+
+    # محاسبه امضا
+    signature = sign_payload(
+        endpoint.secret,
+        timestamp,
+        body,
+    )
+
     headers = {
+        "X-Timestamp": str(timestamp),
+        "X-Signature": f"sha256={signature}",
         "X-Event-Id": str(event.id),
+        "Content-Type": "application/json",
     }
 
     with httpx.Client(timeout=10.0) as client:
         response = client.post(
             endpoint.url,
-            json=payload,
+            content=body,
             headers=headers,
         )
 
     print(
-        f"Delivery {delivery.id}: "
-        f"HTTP {response.status_code}",
+        f"Delivery {delivery.id}: HTTP {response.status_code}",
         flush=True,
     )
 
