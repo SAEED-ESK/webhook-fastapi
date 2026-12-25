@@ -5,7 +5,7 @@ import json
 
 from datetime import datetime, timezone, timedelta
 
-from sqlalchemy import select, func
+from sqlalchemy import select, func, update
 from sqlalchemy.orm import Session
 
 from db.session import SessionLocal
@@ -15,6 +15,12 @@ from core.security import sign_payload
 
 RETRY_DELAYS_SECONDS = [30, 120, 600, 3600]
 MAX_ATTEMPTS = 5
+PROCESSING_TIMEOUT_SECONDS = 300
+RECOVERY_INTERVAL_SECONDS = 30
+
+
+class PermanentDeliveryError(Exception):
+    pass
 
 
 def claim_deliveries(db: Session):
@@ -43,7 +49,7 @@ def send_webhook(db: Session, delivery: DeliveryModel):
     endpoint = db.get(EndpointModel, delivery.endpoint_id)
 
     if not event or not endpoint:
-        raise ValueError("Event or Endpoint not found")
+        raise PermanentDeliveryError("Event or Endpoint not found")
 
     payload = {
         "event_id": str(event.id),
@@ -114,7 +120,6 @@ def is_retryable(
 
     return False
 
-
 def record_result(
     db: Session,
     delivery: DeliveryModel,
@@ -122,6 +127,7 @@ def record_result(
     response_status: int | None = None,
     response_body: str | None = None,
     error: str | None = None,
+    permanent: bool = False,
 ):
     delivery.attempt_count += 1
     delivery.last_attempt_at = func.now()
@@ -129,8 +135,12 @@ def record_result(
     delivery.last_response_status = response_status
     delivery.last_error = error
 
+    # خطای دائمی: بدون Retry
+    if permanent:
+        delivery.status = DeliveryStatus.FAILED
+
     # پاسخ موفق
-    if error is None and response_status is not None and 200 <= response_status < 300:
+    elif error is None and response_status is not None and 200 <= response_status < 300:
         delivery.status = DeliveryStatus.SUCCESS
 
     # شکست قابل Retry و هنوز کمتر از حداکثر تلاش
@@ -161,22 +171,58 @@ def record_result(
         duration_ms=duration_ms,
     )
 
-    # ثبت وضعیت Delivery و ردیف تلاش در یک تراکنش
     db.add(attempt)
     db.commit()
 
+def recover_stuck_deliveries(db: Session) -> int:
+    result = db.execute(
+        update(DeliveryModel)
+        .where(
+            DeliveryModel.status == DeliveryStatus.PROCESSING,
+            DeliveryModel.processing_started_at
+            < func.now() - timedelta(seconds=PROCESSING_TIMEOUT_SECONDS),
+        )
+        .values(
+            status=DeliveryStatus.PENDING,
+            processing_started_at=None,
+            next_retry_at=func.now(),
+        )
+        .execution_options(synchronize_session=False)
+    )
+
+    recovered_count = result.rowcount or 0
+    db.commit()
+
+    return recovered_count
 
 def main():
+    last_recovery_check = time.monotonic()
+
     while True:
         db = SessionLocal()
 
         try:
+            # بررسی Deliveryهای گیرکرده، هر ۳۰ ثانیه
+            now = time.monotonic()
+
+            if now - last_recovery_check >= RECOVERY_INTERVAL_SECONDS:
+                recovered_count = recover_stuck_deliveries(db)
+
+                if recovered_count > 0:
+                    print(
+                        f"Recovered {recovered_count} stuck deliveries",
+                        flush=True,
+                    )
+
+                last_recovery_check = now
+
             deliveries = claim_deliveries(db)
 
             print(f"Claimed {len(deliveries)} deliveries", flush=True)
 
             for delivery in deliveries:
                 started_at = time.perf_counter()
+                permanent = False
 
                 try:
                     status_code, response_body = send_webhook(db, delivery)
@@ -187,6 +233,8 @@ def main():
                     status_code = None
                     response_body = None
                     error = f"{type(e).__name__}: {e}"
+
+                    permanent = isinstance(e, PermanentDeliveryError)
 
                 duration_ms = int(
                     (time.perf_counter() - started_at) * 1000
@@ -199,6 +247,7 @@ def main():
                     response_status=status_code,
                     response_body=response_body,
                     error=error,
+                    permanent=permanent,
                 )
 
                 if error:
@@ -221,7 +270,6 @@ def main():
             db.close()
 
         time.sleep(2)
-
 
 if __name__ == "__main__":
     main()
