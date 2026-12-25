@@ -17,6 +17,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from datetime import datetime
 
+from models.delivery_attempt import DeliveryAttemptModel
 from db.session import Base
 
 
@@ -109,6 +110,12 @@ class DeliveryModel(Base):
     endpoint = relationship(
         "EndpointModel",
         back_populates="deliveries",
+    )
+
+    attempts: Mapped[list["DeliveryAttemptModel"]] = relationship(
+    "DeliveryAttemptModel",
+    back_populates="delivery",
+    order_by="DeliveryAttemptModel.attempt_number",
     )
 
     __table_args__ = (
