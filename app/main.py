@@ -1,9 +1,10 @@
 import time
 import hmac
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request, Body
 from api.v1.endpoints.endpoint import router as endpoints_router
 from api.v1.endpoints.event import router as events_router
+from api.v1.endpoints.delivery import router as deliveries_router
 
 from core.security import sign_payload
 from core.config import settings
@@ -14,7 +15,6 @@ app = FastAPI()
 def health():
     return {"status": "ok", "v": "2"}
 
-from fastapi import Body
 
 
 @app.post("/debug/ok")
@@ -90,4 +90,9 @@ app.include_router(
     events_router,
     prefix="/api/v1/events",
     tags=["Events"],
+)
+app.include_router(
+    deliveries_router,
+    prefix="/api/v1/deliveries",
+    tags=["Deliveries"],
 )
